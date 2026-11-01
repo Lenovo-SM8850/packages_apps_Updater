@@ -111,19 +111,24 @@ class UpdateActionHandler(
                 }
             }
 
-            UpdateActionType.PAUSE_INSTALL -> startInstallService(
-                UpdaterService.ACTION_INSTALL_SUSPEND
+            UpdateActionType.PAUSE_INSTALL -> activity.startService(
+                UpdaterService.installControl(activity, UpdaterService.ACTION_INSTALL_SUSPEND, downloadId)
             )
 
-            UpdateActionType.RESUME_INSTALL -> startInstallService(
-                UpdaterService.ACTION_INSTALL_RESUME
+            UpdateActionType.RESUME_INSTALL -> activity.startService(
+                UpdaterService.installControl(activity, UpdaterService.ACTION_INSTALL_RESUME, downloadId)
             )
 
-            UpdateActionType.CANCEL_INSTALL -> showConfirmDialog(
-                title = activity.getString(R.string.cancel_installation_dialog_title),
-                message = activity.getString(R.string.cancel_installation_dialog_message),
-                onConfirm = { startInstallService(UpdaterService.ACTION_INSTALL_STOP) },
-            )
+            UpdateActionType.CANCEL_INSTALL -> {
+                val stop = UpdaterService.installControl(
+                    activity, UpdaterService.ACTION_INSTALL_STOP, downloadId
+                )
+                showConfirmDialog(
+                    title = activity.getString(R.string.cancel_installation_dialog_title),
+                    message = activity.getString(R.string.cancel_installation_dialog_message),
+                    onConfirm = { activity.startService(stop) },
+                )
+            }
 
             UpdateActionType.SHOW_INFO -> {
                 val reason = InstallUtils.getBlockedReason(update)
@@ -278,12 +283,6 @@ class UpdateActionHandler(
         } else {
             updaterController.startDownload(downloadId)
         }
-    }
-
-    private fun startInstallService(intentAction: String) {
-        activity.startService(
-            Intent(activity, UpdaterService::class.java).setAction(intentAction)
-        )
     }
 
     private fun showConfirmDialog(
