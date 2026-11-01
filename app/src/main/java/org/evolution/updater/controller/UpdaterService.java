@@ -37,6 +37,7 @@ import org.evolution.updater.util.StringUtil;
 import java.io.IOException;
 import java.time.format.FormatStyle;
 import java.text.NumberFormat;
+import java.util.ArrayDeque;
 
 public class UpdaterService extends Service {
 
@@ -61,7 +62,16 @@ public class UpdaterService extends Service {
 
     private final IBinder mBinder = new LocalBinder();
     private boolean mHasClients;
+    private static final String EXTRA_INSTALLATION = "extra_installation";
+
+    public static Intent installControl(Context context, String action, String id) {
+        return new Intent(context, UpdaterService.class).setAction(action)
+                .putExtra(EXTRA_DOWNLOAD_ID, id)
+                .putExtra(EXTRA_INSTALLATION, ABUpdateInstaller.generation(context));
+    }
+
     private int mPendingActions;
+    private final ArrayDeque<Runnable> mInstallControls = new ArrayDeque<>();
 
     private BroadcastReceiver mBroadcastReceiver;
     private NotificationCompat.Builder mNotificationBuilder;
@@ -133,6 +143,7 @@ public class UpdaterService extends Service {
 
     @Override
     public void onDestroy() {
+        mInstallControls.clear();
         unregisterReceiver(mBroadcastReceiver);
         super.onDestroy();
     }
@@ -236,30 +247,20 @@ public class UpdaterService extends Service {
                         .withStatus(UpdateStatus.INSTALLATION_FAILED));
                 mUpdaterController.notifyUpdateChange(downloadId);
             }
-        } else if (ACTION_INSTALL_STOP.equals(intent.getAction())) {
-            if (UpdateInstaller.isInstalling()) {
-                UpdateInstaller installer = UpdateInstaller.getInstance(this,
-                        mUpdaterController);
-                installer.cancel();
-            } else if (ABUpdateInstaller.isInstallingUpdate(this)) {
+        } else if (ACTION_INSTALL_STOP.equals(intent.getAction())
+                || ACTION_INSTALL_SUSPEND.equals(intent.getAction())
+                || ACTION_INSTALL_RESUME.equals(intent.getAction())) {
+            String id = intent.getStringExtra(EXTRA_DOWNLOAD_ID);
+            String action = intent.getAction();
+            if (id != null && ACTION_INSTALL_STOP.equals(action) && UpdateInstaller.isInstalling(id)) {
+                UpdateInstaller.getInstance(this, mUpdaterController).cancel();
+            } else {
                 ABUpdateInstaller installer = ABUpdateInstaller.getInstance(this,
                         mUpdaterController);
-                installer.reconnect();
-                installer.cancel();
-            }
-        } else if (ACTION_INSTALL_SUSPEND.equals(intent.getAction())) {
-            if (ABUpdateInstaller.isInstallingUpdate(this)) {
-                ABUpdateInstaller installer = ABUpdateInstaller.getInstance(this,
-                        mUpdaterController);
-                installer.reconnect();
-                installer.suspend();
-            }
-        } else if (ACTION_INSTALL_RESUME.equals(intent.getAction())) {
-            if (ABUpdateInstaller.isInstallingUpdateSuspended(this)) {
-                ABUpdateInstaller installer = ABUpdateInstaller.getInstance(this,
-                        mUpdaterController);
-                installer.reconnect();
-                installer.resume();
+                String generation = intent.getStringExtra(EXTRA_INSTALLATION);
+                if (installer.isActive(id, generation)) {
+                    runAfterUpdatesLoaded(() -> installer.control(id, generation, action));
+                }
             }
         }
         return ABUpdateInstaller.isInstallingUpdate(this) ? START_STICKY : START_NOT_STICKY;
@@ -556,18 +557,27 @@ public class UpdaterService extends Service {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 
-    private PendingIntent getSuspendInstallationPendingIntent() {
-        final Intent intent = new Intent(this, UpdaterService.class);
-        intent.setAction(ACTION_INSTALL_SUSPEND);
-        return PendingIntent.getService(this, 0, intent,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-    }
-
-    private PendingIntent getResumeInstallationPendingIntent() {
-        final Intent intent = new Intent(this, UpdaterService.class);
-        intent.setAction(ACTION_INSTALL_RESUME);
-        return PendingIntent.getService(this, 0, intent,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    // One waiter per batch. Both enqueue and drain run on the main thread.
+    private void runAfterUpdatesLoaded(Runnable action) {
+        mInstallControls.addLast(action);
+        if (mInstallControls.size() > 1) return;
+        mPendingActions++;
+        new Thread(() -> {
+            boolean loaded = awaitUpdatesLoaded();
+            getMainExecutor().execute(() -> {
+                while (!mInstallControls.isEmpty()) {
+                    Runnable control = mInstallControls.removeFirst();
+                    if (!loaded) continue;
+                    try {
+                        control.run();
+                    } catch (ServiceSpecificException | IllegalStateException e) {
+                        Log.e(TAG, "Installation control failed", e);
+                    }
+                }
+                mPendingActions--;
+                tryStopSelf();
+            });
+        }, "UpdaterInstallControls").start();
     }
 
     private boolean awaitUpdatesLoaded() {

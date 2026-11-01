@@ -29,6 +29,7 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -39,11 +40,13 @@ class ABUpdateInstaller {
     private static final String PREF_INSTALLING_AB_ID = "installing_ab_id";
     private static final String PREF_INSTALLING_SUSPENDED_AB_ID = "installing_suspended_ab_id";
 
+    private static final String PREF_INSTALLATION = "ab_installation";
+
     private static ABUpdateInstaller sInstance = null;
 
     private final UpdaterController mUpdaterController;
     private final Context mContext;
-    private String mDownloadId;
+    private volatile String mDownloadId;
 
     private final UpdateEngine mUpdateEngine;
     private boolean mBound;
@@ -294,6 +297,7 @@ class ABUpdateInstaller {
         mUpdaterController.notifyUpdateChange(mDownloadId);
 
         PreferenceManager.getDefaultSharedPreferences(mContext).edit()
+                .putString(PREF_INSTALLATION, UUID.randomUUID().toString())
                 .remove(PREF_INSTALLING_SUSPENDED_AB_ID)
                 .putString(PREF_INSTALLING_AB_ID, mDownloadId)
                 .apply();
@@ -343,81 +347,101 @@ class ABUpdateInstaller {
         mUpdaterController.notifyInstallProgress(mDownloadId);
     }
 
-    private void installationDone(boolean needsReboot) {
+    private synchronized void installationDone(boolean needsReboot) {
         String id = needsReboot ? mDownloadId : null;
         PreferenceManager.getDefaultSharedPreferences(mContext).edit()
                 .putString(Constants.PREF_NEEDS_REBOOT_ID, id)
+                .remove(PREF_INSTALLATION)
                 .remove(PREF_INSTALLING_AB_ID)
                 .remove(PREF_INSTALLING_SUSPENDED_AB_ID)
                 .apply();
     }
 
-    public void cancel() {
-        if (!isInstallingUpdate(mContext)) {
-            Log.e(TAG, "cancel: Not installing any update");
-            return;
-        }
+    static String generation(Context context) {
+        // An installation started before this version has no token yet.
+        return PreferenceManager.getDefaultSharedPreferences(context)
+                .getString(PREF_INSTALLATION, "");
+    }
 
-        if (!mBound) {
-            Log.e(TAG, "Not connected to update engine");
-            return;
-        }
+    boolean isActive(String id, String generation) {
+        SharedPreferences pref = PreferenceManager.getDefaultSharedPreferences(mContext);
+        return id != null && id.equals(pref.getString(PREF_INSTALLING_AB_ID, null))
+                && !pref.contains(Constants.PREF_NEEDS_REBOOT_ID)
+                && generation != null && generation.equals(generation(mContext));
+    }
 
+    void control(String id, String generation, String action) {
+        if (!isActive(id, generation) || mUpdaterController.getUpdate(id) == null) return;
+        reconnect();
+        if (!mBound || !id.equals(mDownloadId) || !isActive(id, generation)) return;
+
+        boolean suspended = isInstallingUpdateSuspended(mContext);
+        if (UpdaterService.ACTION_INSTALL_STOP.equals(action)) {
+            cancel(id, generation);
+        } else if (UpdaterService.ACTION_INSTALL_SUSPEND.equals(action) && !suspended) {
+            suspend(id, generation);
+        } else if (UpdaterService.ACTION_INSTALL_RESUME.equals(action) && suspended) {
+            resume(id, generation);
+        }
+    }
+
+    private void cancel(String id, String generation) {
+        if (!isActive(id, generation)) return;
         mUpdateEngine.cancel();
+        cancelCompleted(id, generation);
+    }
+
+    private synchronized void cancelCompleted(String id, String generation) {
+        if (!isActive(id, generation)) return;
         installationDone(false);
 
-        Update update = mUpdaterController.getUpdate(mDownloadId);
-        mUpdaterController.setUpdate(mDownloadId,
+        Update update = mUpdaterController.getUpdate(id);
+        if (update == null) return;
+        mUpdaterController.setUpdate(id,
                 update.withStatus(UpdateStatus.INSTALLATION_CANCELLED));
-        mUpdaterController.notifyUpdateChange(mDownloadId);
+        mUpdaterController.notifyUpdateChange(id);
 
     }
 
-    public void suspend() {
-        if (!isInstallingUpdate(mContext)) {
-            Log.e(TAG, "cancel: Not installing any update");
-            return;
-        }
-
-        if (!mBound) {
-            Log.e(TAG, "Not connected to update engine");
-            return;
-        }
-
+    private void suspend(String id, String generation) {
+        if (!isActive(id, generation)) return;
         mUpdateEngine.suspend();
+        suspendCompleted(id, generation);
+    }
 
-        Update update = mUpdaterController.getUpdate(mDownloadId);
-        mUpdaterController.setUpdate(mDownloadId,
+    private synchronized void suspendCompleted(String id, String generation) {
+        if (!isActive(id, generation)) return;
+
+        Update update = mUpdaterController.getUpdate(id);
+        if (update == null) return;
+        mUpdaterController.setUpdate(id,
                 update.withStatus(UpdateStatus.INSTALLATION_SUSPENDED));
-        mUpdaterController.notifyUpdateChange(mDownloadId);
+        mUpdaterController.notifyUpdateChange(id);
 
         PreferenceManager.getDefaultSharedPreferences(mContext).edit()
-                .putString(PREF_INSTALLING_SUSPENDED_AB_ID, mDownloadId)
+                .putString(PREF_INSTALLING_SUSPENDED_AB_ID, id)
                 .apply();
 
     }
 
-    public void resume() {
-        if (!isInstallingUpdateSuspended(mContext)) {
-            Log.e(TAG, "cancel: No update is suspended");
-            return;
-        }
-
-        if (!mBound) {
-            Log.e(TAG, "Not connected to update engine");
-            return;
-        }
-
+    private void resume(String id, String generation) {
+        if (!isActive(id, generation)) return;
         mUpdateEngine.resume();
+        resumeCompleted(id, generation);
+    }
 
-        Update update = mUpdaterController.getUpdate(mDownloadId);
-        mUpdaterController.setUpdate(mDownloadId, update.toBuilder()
+    private synchronized void resumeCompleted(String id, String generation) {
+        if (!isActive(id, generation)) return;
+
+        Update update = mUpdaterController.getUpdate(id);
+        if (update == null) return;
+        mUpdaterController.setUpdate(id, update.toBuilder()
                 .setStatus(UpdateStatus.INSTALLING)
                 .setInstallProgress(mProgress)
                 .setFinalizing(mFinalizing)
                 .build());
-        mUpdaterController.notifyUpdateChange(mDownloadId);
-        mUpdaterController.notifyInstallProgress(mDownloadId);
+        mUpdaterController.notifyUpdateChange(id);
+        mUpdaterController.notifyInstallProgress(id);
 
         PreferenceManager.getDefaultSharedPreferences(mContext).edit()
                 .remove(PREF_INSTALLING_SUSPENDED_AB_ID)
