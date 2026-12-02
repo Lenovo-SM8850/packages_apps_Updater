@@ -66,20 +66,9 @@ class ABUpdateInstaller {
 
             switch (status) {
                 case UpdateEngine.UpdateStatusConstants.DOWNLOADING:
+                case UpdateEngine.UpdateStatusConstants.VERIFYING:
                 case UpdateEngine.UpdateStatusConstants.FINALIZING: {
-                    if (update.getStatus() != UpdateStatus.INSTALLING) {
-                        update = update.withStatus(UpdateStatus.INSTALLING);
-                        mUpdaterController.setUpdate(mDownloadId, update);
-                        mUpdaterController.notifyUpdateChange(mDownloadId);
-                    }
-                    mProgress = Math.round(percent * 100);
-                    mFinalizing = status == UpdateEngine.UpdateStatusConstants.FINALIZING;
-                    update = update.toBuilder()
-                            .setInstallProgress(mProgress)
-                            .setFinalizing(mFinalizing)
-                            .build();
-                    mUpdaterController.setUpdate(mDownloadId, update);
-                    mUpdaterController.notifyInstallProgress(mDownloadId);
+                    updateProgress(status, percent);
                 }
                 break;
 
@@ -147,7 +136,14 @@ class ABUpdateInstaller {
 
     static synchronized boolean isInstallingUpdateSuspended(Context context) {
         SharedPreferences pref = PreferenceManager.getDefaultSharedPreferences(context);
-        return pref.getString(ABUpdateInstaller.PREF_INSTALLING_SUSPENDED_AB_ID, null) != null;
+        String suspended = pref.getString(PREF_INSTALLING_SUSPENDED_AB_ID, null);
+        if (suspended == null) return false;
+        if (suspended.equals(pref.getString(PREF_INSTALLING_AB_ID, null))
+                && !pref.contains(Constants.PREF_NEEDS_REBOOT_ID)) {
+            return true;
+        }
+        // Ignore orphaned IDs from older versions until the next install clears them.
+        return false;
     }
 
     static synchronized boolean isWaitingForReboot(Context context, String downloadId) {
@@ -310,6 +306,7 @@ class ABUpdateInstaller {
         mUpdaterController.notifyUpdateChange(mDownloadId);
 
         PreferenceManager.getDefaultSharedPreferences(mContext).edit()
+                .remove(PREF_INSTALLING_SUSPENDED_AB_ID)
                 .putString(PREF_INSTALLING_AB_ID, mDownloadId)
                 .apply();
 
@@ -340,11 +337,30 @@ class ABUpdateInstaller {
         applyPerformanceMode(mUserPreferencesRepository.getAbPerfModeBlocking());
     }
 
+    private synchronized void updateProgress(int status, float percent) {
+        Update update = mUpdaterController.getUpdate(mDownloadId);
+        if (update == null) return;
+
+        // The engine reports the current phase even when an installation is suspended.
+        UpdateStatus next = isInstallingUpdateSuspended(mContext)
+                ? UpdateStatus.INSTALLATION_SUSPENDED : UpdateStatus.INSTALLING;
+        mProgress = Math.round(percent * 100);
+        mFinalizing = status == UpdateEngine.UpdateStatusConstants.FINALIZING;
+        mUpdaterController.setUpdate(mDownloadId, update.toBuilder()
+                .setStatus(next)
+                .setInstallProgress(mProgress)
+                .setFinalizing(mFinalizing)
+                .build());
+        if (update.getStatus() != next) mUpdaterController.notifyUpdateChange(mDownloadId);
+        mUpdaterController.notifyInstallProgress(mDownloadId);
+    }
+
     private void installationDone(boolean needsReboot) {
         String id = needsReboot ? mDownloadId : null;
         PreferenceManager.getDefaultSharedPreferences(mContext).edit()
                 .putString(Constants.PREF_NEEDS_REBOOT_ID, id)
                 .remove(PREF_INSTALLING_AB_ID)
+                .remove(PREF_INSTALLING_SUSPENDED_AB_ID)
                 .apply();
     }
 
