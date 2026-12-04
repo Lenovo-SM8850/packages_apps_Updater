@@ -112,6 +112,7 @@ fun SystemUpdateScreen(
                 showLogo = showLogo,
                 supportInfo = supportInfo,
                 updateOverflowActions = updateItem?.actions?.overflow ?: emptyList(),
+                showChangelogLink = updateItem != null,
                 onUpdateAction = onUpdateAction,
             )
         },
@@ -418,9 +419,15 @@ private fun SystemUpdateTopBar(
     showLogo: Boolean,
     supportInfo: SupportInfo = SupportInfo(),
     updateOverflowActions: List<UpdateAction> = emptyList(),
+    showChangelogLink: Boolean = false,
     onUpdateAction: (UpdateAction) -> Unit = {},
 ) {
     val context = LocalContext.current
+    val changelogUrl = if (showChangelogLink && DeviceInfoUtils.device.isNotBlank()) {
+        context.getString(R.string.menu_changelog_url, DeviceInfoUtils.device)
+    } else {
+        null
+    }
     var menuExpanded by remember { mutableStateOf(false) }
 
     Box(
@@ -502,6 +509,15 @@ private fun SystemUpdateTopBar(
                         onPreferencesClick()
                     },
                 )
+                if (changelogUrl != null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.changelog_view_all)) },
+                        onClick = {
+                            menuExpanded = false
+                            context.startActivity(Intent(Intent.ACTION_VIEW, changelogUrl.toUri()))
+                        },
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.report_issues)) },
                     onClick = {
