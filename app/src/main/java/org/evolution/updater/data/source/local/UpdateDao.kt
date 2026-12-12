@@ -9,6 +9,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -19,8 +20,27 @@ interface UpdateDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun insertOrReplace(update: UpdateEntity)
 
+    @Query("SELECT * FROM updates WHERE download_id = :downloadId")
+    fun getById(downloadId: String): UpdateEntity?
+
+    @Transaction
+    fun mergeOffer(offer: UpdateEntity) {
+        // The download may have started while the network request was in flight.
+        val current = getById(offer.downloadId)
+        insertOrReplace(
+            if (current != null && current.status > 0) {
+                offer.copy(status = current.status, path = current.path)
+            } else {
+                offer
+            }
+        )
+    }
+
     @Query("DELETE FROM updates WHERE download_id = :downloadId")
     fun delete(downloadId: String)
+
+    @Query("DELETE FROM updates WHERE download_id = :downloadId AND status = 0")
+    fun deleteOffer(downloadId: String)
 
     @Query("UPDATE updates SET status = :status WHERE download_id = :downloadId")
     fun changeStatus(downloadId: String, status: Int)
