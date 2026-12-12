@@ -60,14 +60,14 @@ class UpdatesRepository(
 
     /**
      * Fetches available updates from the server, syncs the local database, and posts a
-     * notification if new updates are found. Callers observe [observeLocalUpdates] for results —
-     * Room only emits when the stored data actually changes.
+     * notification for new updates on background checks. Callers observe [observeLocalUpdates]
+     * for results.
      *
      * @return the timestamp of the fetch, or null if skipped due to no network.
      * @throws IOException on network or HTTP errors.
      * @throws SerializationException if the response cannot be parsed.
      */
-    suspend fun fetchUpdates(): Long? = mutex.withLock {
+    suspend fun fetchUpdates(notifyNew: Boolean = false): Long? = mutex.withLock {
         val localUpdates = removeObsoleteUpdatesLocked().associateBy { it.downloadId }
         if (!networkMonitor.currentNetworkState.isOnline) {
             systemUpdateInfoPublisher.publish()
@@ -82,38 +82,22 @@ class UpdatesRepository(
         )
         val networkUpdates = networkResponse.map { it.toUpdate() }.filter { filterUpdates(it) }
 
-        if (networkUpdates.isEmpty()) {
-            systemUpdateInfoPublisher.publish()
-            return@withLock System.currentTimeMillis()
-        }
-
         val networkIds = networkUpdates.map { it.downloadId }.toSet()
 
-        if (localUpdates.isNotEmpty() && networkUpdates.any { it.downloadId !in localUpdates }) {
-            notificationHelper.showNewUpdatesNotification()
-        }
-
         withContext(Dispatchers.IO) {
-            // Merge local state into each network update and upsert into the DB.
-            // Room's observeUpdates() Flow will emit automatically if anything changed.
-            networkUpdates.forEach { networkUpdate ->
-                val local = localUpdates[networkUpdate.downloadId]
-                val update = if (local != null && local.status.persistentStatus > 0) {
-                    networkUpdate.copy(status = local.status, file = local.file)
-                } else {
-                    networkUpdate
-                }
-                localDataSource.addUpdate(update)
-            }
+            networkUpdates.forEach { localDataSource.mergeOffer(it) }
 
-            // Delete temp files and DB entries for updates no longer advertised by the server.
+            // A successful response can withdraw the last offer. A download may
+            // have started during the request, so check its status in the DELETE.
             localUpdates.values.filter {
                 it.downloadId !in networkIds && it.downloadId != Update.LOCAL_ID &&
-                        it.downloadUrl != null
-            }.forEach {
-                it.file?.delete()
-                localDataSource.removeUpdate(it.downloadId)
-            }
+                    it.downloadUrl != null
+            }.forEach { localDataSource.removeOffer(it.downloadId) }
+        }
+        if (networkIds.isEmpty()) {
+            notificationHelper.cancelNewUpdatesNotification()
+        } else if (notifyNew && networkIds.any { it !in localUpdates }) {
+            notificationHelper.showNewUpdatesNotification()
         }
         systemUpdateInfoPublisher.publish()
 

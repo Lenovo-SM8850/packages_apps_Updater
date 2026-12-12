@@ -39,7 +39,11 @@ class SystemUpdateInfoPublisher(
         // Only the controller knows the live status; the database keeps persistent ones.
         val liveUpdates =
             UpdaterController.peekInstance()?.updates.orEmpty().associateBy { it.downloadId }
-        val updates = localDataSource.getUpdates().associateBy { it.downloadId } + liveUpdates
+        // A controller may still cache a withdrawn offer until the next UI refresh.
+        val stored = localDataSource.getUpdates().associateBy { it.downloadId }
+        val updates = stored + liveUpdates.filter { (id, update) ->
+            id in stored || update.status.persistentStatus > 0
+        }
 
         val pendingUpdate =
             updates.values

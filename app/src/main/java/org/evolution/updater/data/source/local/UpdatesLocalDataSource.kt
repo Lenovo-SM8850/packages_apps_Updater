@@ -22,6 +22,10 @@ class UpdatesLocalDataSource(private val updateDao: UpdateDao) {
 
     fun removeUpdate(downloadId: String) = updateDao.delete(downloadId)
 
+    fun mergeOffer(update: Update) = updateDao.mergeOffer(update.toEntity())
+
+    fun removeOffer(downloadId: String) = updateDao.deleteOffer(downloadId)
+
     fun changeStatus(downloadId: String, status: UpdateStatus) =
         updateDao.changeStatus(downloadId, status.persistentStatus)
 }
