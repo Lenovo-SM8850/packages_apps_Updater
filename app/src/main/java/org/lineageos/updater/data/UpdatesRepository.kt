@@ -8,6 +8,8 @@ package org.lineageos.updater.data
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import org.lineageos.updater.data.source.local.UpdatesLocalDataSource
@@ -26,19 +28,21 @@ class UpdatesRepository(
     private val networkDataSource: UpdatesNetworkDataSource,
     private val localDataSource: UpdatesLocalDataSource,
 ) {
+    private val mutex = Mutex()
+
     fun observeLocalUpdates(): Flow<List<Update>> = localDataSource.observeUpdates()
 
     /**
      * Fetches available updates from the server, syncs the local database, and posts a
-     * notification if new updates are found. Callers observe [observeLocalUpdates] for results —
-     * Room only emits when the stored data actually changes.
+     * notification for new updates on background checks. Callers observe [observeLocalUpdates]
+     * for results.
      *
      * @return the timestamp of the fetch, or null if skipped due to no network.
      * @throws IOException on network or HTTP errors.
      * @throws SerializationException if the response cannot be parsed.
      */
-    suspend fun fetchUpdates(): Long? {
-        if (!networkMonitor.currentNetworkState.isOnline) return null
+    suspend fun fetchUpdates(notifyNew: Boolean = false): Long? = mutex.withLock {
+        if (!networkMonitor.currentNetworkState.isOnline) return@withLock null
 
         val localUpdates = withContext(Dispatchers.IO) {
             localDataSource.getUpdates()
@@ -57,38 +61,25 @@ class UpdatesRepository(
             networkDataSource.fetchUpdates().map { it.toUpdate() }.filter { filterUpdates(it) }
         }
 
-        if (networkUpdates.isEmpty()) return System.currentTimeMillis()
-
         val networkIds = networkUpdates.map { it.downloadId }.toSet()
 
-        if (localUpdates.isNotEmpty() && networkUpdates.any { it.downloadId !in localUpdates }) {
+        withContext(Dispatchers.IO) {
+            networkUpdates.forEach { localDataSource.mergeOffer(it) }
+
+            // A successful response can withdraw the last offer. A download may
+            // have started during the request, so check its status in the DELETE.
+            localUpdates.values.filter {
+                it.downloadId !in networkIds && it.downloadId != Update.LOCAL_ID &&
+                    it.downloadUrl != null
+            }.forEach { localDataSource.removeOffer(it.downloadId) }
+        }
+        if (networkIds.isEmpty()) {
+            notificationHelper.cancelNewUpdatesNotification()
+        } else if (notifyNew && networkIds.any { it !in localUpdates }) {
             notificationHelper.showNewUpdatesNotification()
         }
 
-        withContext(Dispatchers.IO) {
-            // Merge local state into each network update and upsert into the DB.
-            // Room's observeUpdates() Flow will emit automatically if anything changed.
-            networkUpdates.forEach { networkUpdate ->
-                val local = localUpdates[networkUpdate.downloadId]
-                val update = if (local != null && local.status.persistentStatus > 0) {
-                    networkUpdate.copy(status = local.status, file = local.file)
-                } else {
-                    networkUpdate
-                }
-                localDataSource.addUpdate(update)
-            }
-
-            // Delete temp files and DB entries for updates no longer advertised by the server.
-            localUpdates.values.filter {
-                it.downloadId !in networkIds && it.downloadId != Update.LOCAL_ID &&
-                        it.downloadUrl != null
-            }.forEach {
-                it.file?.delete()
-                localDataSource.removeUpdate(it.downloadId)
-            }
-        }
-
-        return System.currentTimeMillis()
+        System.currentTimeMillis()
     }
 
     private fun filterUpdates(update: Update): Boolean {
