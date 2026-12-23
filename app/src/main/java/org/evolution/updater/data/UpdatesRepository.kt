@@ -77,15 +77,16 @@ class UpdatesRepository(
         val networkResponse = withContext(Dispatchers.IO) {
             networkDataSource.fetchUpdates()
         }
-        appStateRepository.setSupportInfo(
-            networkResponse.maxByOrNull { it.timestamp }?.toSupportInfo() ?: SupportInfo()
-        )
+        val newestBuild = networkResponse.maxByOrNull { it.timestamp }
+        appStateRepository.setSupportInfo(newestBuild?.toSupportInfo() ?: SupportInfo())
         val networkUpdates = networkResponse.map { it.toUpdate() }.filter { filterUpdates(it) }
 
         val networkIds = networkUpdates.map { it.downloadId }.toSet()
 
         withContext(Dispatchers.IO) {
             networkUpdates.forEach { localDataSource.mergeOffer(it) }
+            // Changes the shown changelog, so the build it belongs to has to be stored first.
+            appStateRepository.setPublishedBuildTimestamp(newestBuild?.timestamp ?: 0L)
 
             // A successful response can withdraw the last offer. A download may
             // have started during the request, so check its status in the DELETE.

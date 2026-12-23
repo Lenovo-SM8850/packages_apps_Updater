@@ -31,6 +31,7 @@ private val Context.appStatePreferencesDataStore: DataStore<Preferences> by pref
 
 private object AppStatePreferencesKeys {
     val LAST_CHECKED_TIMESTAMP = longPreferencesKey("last_checked_timestamp")
+    val PUBLISHED_BUILD_TIMESTAMP = longPreferencesKey("published_build_timestamp")
     val SUPPORT_FIRMWARE = stringPreferencesKey("support_firmware")
     val SUPPORT_FORUM = stringPreferencesKey("support_forum")
     val SUPPORT_MAINTAINER = stringPreferencesKey("support_maintainer")
@@ -48,6 +49,17 @@ class AppStateRepository(context: Context) {
     suspend fun setLastCheckedTimestamp(timestamp: Long) {
         appState.edit { preferences ->
             preferences[AppStatePreferencesKeys.LAST_CHECKED_TIMESTAMP] = timestamp
+        }
+    }
+
+    /** Build timestamp of the newest build on the server, or 0 while it is unknown. */
+    val publishedBuildTimestampFlow: Flow<Long> = appState.data.map { preferences ->
+        preferences[AppStatePreferencesKeys.PUBLISHED_BUILD_TIMESTAMP] ?: 0L
+    }
+
+    suspend fun setPublishedBuildTimestamp(timestamp: Long) {
+        appState.edit { preferences ->
+            preferences[AppStatePreferencesKeys.PUBLISHED_BUILD_TIMESTAMP] = timestamp
         }
     }
 

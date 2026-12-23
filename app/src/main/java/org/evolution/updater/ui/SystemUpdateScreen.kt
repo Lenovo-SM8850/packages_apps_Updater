@@ -53,7 +53,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.text.font.FontWeight
 import androidx.core.net.toUri
 import com.android.settingslib.spa.debug.UiModePreviews
 import com.android.settingslib.spa.framework.theme.SettingsTheme
@@ -68,8 +67,8 @@ import org.evolution.updater.updates.state.UpdateItemState
 import org.evolution.updater.util.StringUtil
 import java.util.Date
 
-private val ContentMaxWidth = 560.dp
-private val HorizontalPadding = 24.dp
+internal val ContentMaxWidth = 560.dp
+internal val HorizontalPadding = 24.dp
 private val IconSize = 48.dp
 private val ButtonHeight = 56.dp
 
@@ -92,6 +91,8 @@ fun SystemUpdateScreen(
     showLogo: Boolean = true,
     showUpdaterIcon: Boolean = false,
     changelogState: ChangelogState = ChangelogState.Idle,
+    onRetryChangelogClick: () -> Unit = {},
+    onChangelogClick: (() -> Unit)? = null,
     onUpdateAction: (UpdateAction) -> Unit = {},
 ) {
     // The bottom bar only offers a check while no update is displayed.
@@ -112,6 +113,7 @@ fun SystemUpdateScreen(
                 showLogo = showLogo,
                 supportInfo = supportInfo,
                 updateOverflowActions = updateItem?.actions?.overflow ?: emptyList(),
+                onChangelogClick = onChangelogClick,
                 onUpdateAction = onUpdateAction,
             )
         },
@@ -213,6 +215,7 @@ fun SystemUpdateScreen(
                     UpdateDetails(
                         item = item,
                         changelogState = changelogState,
+                        onRetryChangelogClick = onRetryChangelogClick,
                         modifier = Modifier.padding(horizontal = HorizontalPadding),
                     )
                     Spacer(modifier = Modifier.height(24.dp))
@@ -226,6 +229,7 @@ fun SystemUpdateScreen(
 private fun UpdateDetails(
     item: UpdateItemState,
     changelogState: ChangelogState,
+    onRetryChangelogClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier) {
@@ -233,58 +237,26 @@ private fun UpdateDetails(
             UpdateProgress(progress)
         }
 
-        Text(
-            text = "${item.buildVersion} - ${item.buildDate}",
-            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(top = 32.dp),
-        )
-
-        when (changelogState) {
-            ChangelogState.Idle -> Unit
-            ChangelogState.Loading -> Text(
-                text = stringResource(R.string.changelog_loading),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 12.dp),
-            )
-            ChangelogState.Error -> Text(
-                text = stringResource(R.string.changelog_failed),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(top = 12.dp),
-            )
-            is ChangelogState.Loaded -> if (changelogState.markdown.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.changelog_empty),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 12.dp),
-                )
-            } else {
-                MarkdownText(
-                    markdown = changelogState.markdown,
-                    modifier = Modifier.padding(top = 12.dp),
-                )
-            }
-        }
+        BuildTitle(item.buildVersion, modifier = Modifier.padding(top = 32.dp))
 
         val showsInstallInfo = item.progress == null &&
                 item.actions.primary.type in setOf(
             UpdateActionType.START_DOWNLOAD,
             UpdateActionType.START_INSTALL,
         )
-        if (showsInstallInfo) {
-            if (item.fileSize.isNotEmpty()) {
-                Text(
-                    text = stringResource(R.string.list_update_size, item.fileSize),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(top = 16.dp),
-                )
-            }
+        val changelog = (changelogState as? ChangelogState.Loaded)?.changelog
+        BuildFacts(
+            facts = listOf(
+                item.buildDate,
+                changelog?.androidVersionText() ?: item.androidUpdateInfo,
+                changelog?.securityPatchText() ?: securityPatchText(item.securityUpdate),
+                if (showsInstallInfo) item.fileSize else "",
+            ),
+            modifier = Modifier.padding(top = 12.dp),
+        )
 
-            Row(modifier = Modifier.padding(top = 24.dp)) {
+        if (showsInstallInfo) {
+            Row(modifier = Modifier.padding(top = 16.dp)) {
                 Icon(
                     imageVector = Icons.Outlined.Info,
                     contentDescription = null,
@@ -299,6 +271,12 @@ private fun UpdateDetails(
                 )
             }
         }
+
+        ChangelogContent(
+            state = changelogState,
+            onRetryClick = onRetryChangelogClick,
+            modifier = Modifier.padding(top = 24.dp),
+        )
     }
 }
 
@@ -392,7 +370,7 @@ private fun UpdateActionButtons(
 }
 
 @Composable
-private fun ScreenHeader(headline: String) {
+internal fun ScreenHeader(headline: String) {
     Text(
         text = headline,
         style = MaterialTheme.typography.displaySmall,
@@ -418,6 +396,7 @@ private fun SystemUpdateTopBar(
     showLogo: Boolean,
     supportInfo: SupportInfo = SupportInfo(),
     updateOverflowActions: List<UpdateAction> = emptyList(),
+    onChangelogClick: (() -> Unit)? = null,
     onUpdateAction: (UpdateAction) -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -502,6 +481,15 @@ private fun SystemUpdateTopBar(
                         onPreferencesClick()
                     },
                 )
+                if (onChangelogClick != null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.changelog_title)) },
+                        onClick = {
+                            menuExpanded = false
+                            onChangelogClick()
+                        },
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.report_issues)) },
                     onClick = {

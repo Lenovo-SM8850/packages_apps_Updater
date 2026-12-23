@@ -13,22 +13,27 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import com.android.settingslib.spa.framework.compose.LocalNavController
 import com.android.settingslib.spa.framework.compose.NavControllerWrapper
 import com.android.settingslib.spa.framework.theme.SettingsTheme
+import kotlinx.coroutines.delay
 import org.evolution.updater.controller.UpdaterController
 import org.evolution.updater.data.ChangelogState
 import org.evolution.updater.data.Update
 import org.evolution.updater.data.UpdateStatus
 import org.evolution.updater.preferences.PreferencesActivity
+import org.evolution.updater.ui.ChangelogScreen
 import org.evolution.updater.ui.common.ProgressDialog
 import org.evolution.updater.ui.SystemUpdateScreen
 import org.evolution.updater.ui.tv.TvUpdatesScreen
@@ -40,6 +45,7 @@ import org.evolution.updater.updates.action.UpdateActionHandler
 import org.evolution.updater.updates.state.UpdateItemStateMapper
 import org.evolution.updater.updatescheck.UpdatesCheckState
 import org.evolution.updater.updatescheck.rememberUpdatesCheckUiState
+import kotlin.time.Duration.Companion.seconds
 
 abstract class UpdatesScaffoldActivity : ComponentActivity() {
     private val viewModel by viewModels<UpdatesViewModel>()
@@ -72,6 +78,7 @@ abstract class UpdatesScaffoldActivity : ComponentActivity() {
                         onBackClick = { finish() },
                         onRefreshClick = { onRefreshClick() },
                         onLocalUpdateClick = { onLocalUpdateClick() },
+                        onLoadChangelog = { viewModel.loadChangelog() },
                         onPreferencesClick = {
                             startActivity(
                                 Intent(
@@ -115,6 +122,7 @@ private fun UpdatesScaffoldContent(
     onBackClick: () -> Unit,
     onRefreshClick: () -> Unit,
     onLocalUpdateClick: () -> Unit,
+    onLoadChangelog: () -> Unit,
     onPreferencesClick: () -> Unit,
     onControllerStateChanged: () -> Unit,
 ) {
@@ -217,38 +225,76 @@ private fun UpdatesScaffoldContent(
         )
     }
 
-    SystemUpdateScreen(
-        headline = headline,
-        supportingText = when (checkUiState.displayedState) {
-            UpdatesCheckState.NoInternet ->
-                stringResource(R.string.check_your_internet_connection)
+    var showChangelog by rememberSaveable { mutableStateOf(false) }
+    val hasChangelog = uiState.changelogBuild != null
+    val changelogState = if (uiState.loadedChangelogBuild == uiState.changelogBuild) {
+        uiState.changelogState
+    } else {
+        ChangelogState.Loading
+    }
+    val showsOfferedUpdate =
+        activeItem != null && activeItem.downloadId == uiState.offeredUpdateId
+    // Keeps the scroll position and unfolded sections while the changelog covers the screen.
+    val screenStateHolder = rememberSaveableStateHolder()
+    if (showChangelog) {
+        LaunchedEffect(uiState.changelogBuild) {
+            if (!hasChangelog) {
+                // The build is also unknown for a moment while the stored state loads or changes.
+                delay(1.seconds)
+                showChangelog = false
+            } else {
+                onLoadChangelog()
+            }
+        }
+        ChangelogScreen(
+            state = changelogState,
+            buildTimestamp = uiState.changelogBuild ?: 0L,
+            onRetryClick = onLoadChangelog,
+            onBackClick = { showChangelog = false },
+        )
+        return
+    }
 
-            UpdatesCheckState.Error -> stringResource(R.string.updates_check_failed)
-            else -> null
-        },
-        supportingTextIsError = checkUiState.displayedState is UpdatesCheckState.NoInternet ||
-                checkUiState.displayedState is UpdatesCheckState.Error,
-        isBusy = isBusy,
-        canCheckForUpdates = model.canCheckForUpdates,
-        showDeviceInfo = isIdleAndEmpty,
-        showLogo = showLogo,
-        showUpdaterIcon = showUpdaterIcon,
-        lastCheckedTimestamp = if (isIdleAndEmpty) model.lastCheckedTimestamp else 0L,
-        onBackClick = onBackClick,
-        onCheckClick = onRefreshClick,
-        onLocalUpdateClick = onLocalUpdateClick,
-        onPreferencesClick = onPreferencesClick,
-        updateItem = if (isBusy) null else activeItem,
-        supportInfo = uiState.supportInfo,
-        changelogState = if (activeItem?.downloadId == uiState.changelogUpdateId) {
-            uiState.changelogState
-        } else {
-            ChangelogState.Idle
-        },
-        onUpdateAction = { action ->
-            activeItem?.let { onUpdateAction(action, it.downloadId) }
-        },
-    )
+    screenStateHolder.SaveableStateProvider("update") {
+        SystemUpdateScreen(
+            headline = headline,
+            supportingText = when (checkUiState.displayedState) {
+                UpdatesCheckState.NoInternet ->
+                    stringResource(R.string.check_your_internet_connection)
+
+                UpdatesCheckState.Error -> stringResource(R.string.updates_check_failed)
+                else -> null
+            },
+            supportingTextIsError = checkUiState.displayedState is UpdatesCheckState.NoInternet ||
+                    checkUiState.displayedState is UpdatesCheckState.Error,
+            isBusy = isBusy,
+            canCheckForUpdates = model.canCheckForUpdates,
+            showDeviceInfo = isIdleAndEmpty,
+            showLogo = showLogo,
+            showUpdaterIcon = showUpdaterIcon,
+            lastCheckedTimestamp = if (isIdleAndEmpty) model.lastCheckedTimestamp else 0L,
+            onBackClick = onBackClick,
+            onCheckClick = onRefreshClick,
+            onLocalUpdateClick = onLocalUpdateClick,
+            onPreferencesClick = onPreferencesClick,
+            updateItem = if (isBusy) null else activeItem,
+            supportInfo = uiState.supportInfo,
+            changelogState = if (showsOfferedUpdate) {
+                changelogState
+            } else {
+                ChangelogState.Idle
+            },
+            onRetryChangelogClick = onLoadChangelog,
+            onChangelogClick = if (hasChangelog) {
+                { showChangelog = true }
+            } else {
+                null
+            },
+            onUpdateAction = { action ->
+                activeItem?.let { onUpdateAction(action, it.downloadId) }
+            },
+        )
+    }
 }
 
 @Composable

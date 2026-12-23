@@ -80,6 +80,18 @@
     <string name="changelog_failed">Recent changes are temporarily unavailable.</string>
     <string name="changelog_empty">No changelog was provided for this build.</string>
     <string name="changelog_view_all">View all changes</string>
+    <string name="changelog_title">Changelog</string>
+    <string name="changelog_retry">Try again</string>
+    <plurals name="changelog_show_more">
+        <item quantity="one">Show <xliff:g id="count" example="1">%1$d</xliff:g> more change</item>
+        <item quantity="other">Show <xliff:g id="count" example="13">%1$d</xliff:g> more changes</item>
+    </plurals>
+    <string name="changelog_show_less">Show less</string>
+    <string name="changelog_section_notes">Notes</string>
+    <string name="changelog_section_known_bugs">Known bugs</string>
+    <string name="changelog_section_device">Device changes</string>
+    <string name="changelog_section_unofficial_rom">Unofficial ROM changes</string>
+    <string name="changelog_section_notable_rom">Notable ROM changes</string>
     <string name="updates_check_failed_title">Couldn\'t check for update</string>
     <string name="check_for_update">Check for update</string>
     <string name="header_last_check">Last successful check for update:</string>

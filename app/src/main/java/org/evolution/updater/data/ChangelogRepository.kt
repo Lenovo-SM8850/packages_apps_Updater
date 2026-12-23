@@ -21,7 +21,8 @@ sealed interface ChangelogState {
 
     data object Loading : ChangelogState
 
-    data class Loaded(val markdown: String) : ChangelogState
+    /** [changelog] is null when the text has no known sections and [markdown] shows it as is. */
+    data class Loaded(val markdown: String, val changelog: Changelog?) : ChangelogState
 
     data object Error : ChangelogState
 }
@@ -33,31 +34,32 @@ class ChangelogRepository(private val context: Context) {
 
     @Volatile private var cachedKey: String? = null
 
-    @Volatile private var cachedMarkdown: String? = null
+    @Volatile private var cachedChangelog: ChangelogState.Loaded? = null
 
-    suspend fun fetchChangelog(update: Update): String =
+    /** The server only keeps the changelog of its newest build, made at [buildTimestamp]. */
+    suspend fun fetchChangelog(buildTimestamp: Long): ChangelogState.Loaded =
         withContext(Dispatchers.IO) {
             val device = DeviceInfoUtils.device
             require(device.isNotBlank()) { "Missing ro.evolution.device" }
 
-            val key = "$device/${update.downloadId}"
+            val key = "$device/$buildTimestamp"
             if (cachedKey == key) {
-                cachedMarkdown?.let {
+                cachedChangelog?.let {
                     return@withContext it
                 }
             }
 
             val url = context.getString(R.string.menu_changelog_url, device)
             val lines = fetch(url).trimEnd().lines()
-            val markdown =
-                toMarkdown(
-                    lines = lines.take(MAX_LINES),
-                    truncated = lines.size > MAX_LINES,
-                    url = url,
+            val truncated = lines.size > MAX_LINES
+            val changelog =
+                ChangelogState.Loaded(
+                    markdown = toMarkdown(lines.take(MAX_LINES), truncated, url),
+                    changelog = if (truncated) null else Changelog.parse(lines),
                 )
             cachedKey = key
-            cachedMarkdown = markdown
-            markdown
+            cachedChangelog = changelog
+            changelog
         }
 
     private fun fetch(url: String): String {
@@ -72,11 +74,11 @@ class ChangelogRepository(private val context: Context) {
             if (contentLength > MAX_RESPONSE_BYTES) {
                 throw IOException("Changelog response is too large: $contentLength bytes")
             }
-            val bytes = body.source().readByteArray(MAX_RESPONSE_BYTES + 1)
-            if (bytes.size > MAX_RESPONSE_BYTES) {
+            val source = body.source()
+            if (source.request(MAX_RESPONSE_BYTES + 1)) {
                 throw IOException("Changelog response exceeds $MAX_RESPONSE_BYTES bytes")
             }
-            bytes.decodeToString()
+            source.readByteArray().decodeToString()
         }
     }
 

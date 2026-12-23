@@ -11,17 +11,21 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.asLiveData
 import androidx.lifecycle.viewModelScope
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.evolution.updater.data.ChangelogState
 import org.evolution.updater.data.SupportInfo
 import org.evolution.updater.data.Update
+import org.evolution.updater.deviceinfo.DeviceInfoUtils
 import org.evolution.updater.updatescheck.UpdatesCheckModel
 import org.evolution.updater.updatescheck.UpdatesCheckState
 
@@ -37,9 +41,22 @@ class UpdatesViewModel(
         val lastCheckedTimestamp: Long = 0L,
         val hasUpdateCheckFailed: Boolean = false,
         val changelogState: ChangelogState = ChangelogState.Idle,
-        val changelogUpdateId: String? = null,
+        val loadedChangelogBuild: Long? = null,
+        val publishedBuildTimestamp: Long = 0L,
         val supportInfo: SupportInfo = SupportInfo(),
     ) {
+        val offeredUpdateId: String? = updates.firstOrNull {
+            it.downloadId != Update.LOCAL_ID && it.timestamp == publishedBuildTimestamp
+        }?.downloadId
+
+        /**
+         * Timestamp of the build the server has a changelog for, or null when that build is
+         * neither offered nor installed.
+         */
+        val changelogBuild: Long? = publishedBuildTimestamp.takeIf {
+            it > 0L && (offeredUpdateId != null || it == DeviceInfoUtils.buildDateTimestamp)
+        }
+
         val updatesCheckModel = UpdatesCheckModel(
             state = when {
                 isCheckingForUpdates -> UpdatesCheckState.Checking
@@ -77,9 +94,16 @@ class UpdatesViewModel(
         }
 
         viewModelScope.launch {
+            appStateRepository.publishedBuildTimestampFlow.collect { timestamp ->
+                _uiState.update { it.copy(publishedBuildTimestamp = timestamp) }
+                loadOfferedChangelog()
+            }
+        }
+
+        viewModelScope.launch {
             repository.observeLocalUpdates().collect { updates ->
                 _uiState.update { it.copy(updates = updates) }
-                loadChangelog(updates)
+                loadOfferedChangelog()
             }
         }
 
@@ -108,7 +132,9 @@ class UpdatesViewModel(
                     appStateRepository.setLastCheckedTimestamp(fetchedAt)
                 }
                 _uiState.update { it.copy(isCheckingForUpdates = false) }
-                loadChangelog(_uiState.value.updates)
+                if (_uiState.value.offeredUpdateId != null) {
+                    loadChangelog(refresh = fetchedAt == null)
+                }
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to fetch updates", e)
                 _uiState.update {
@@ -117,15 +143,29 @@ class UpdatesViewModel(
                         hasUpdateCheckFailed = true,
                     )
                 }
+                loadOfferedChangelog()
             }
         }
     }
 
-    private fun loadChangelog(updates: List<Update>) {
-        // Updates are sorted newest first, so this is the update the screen offers.
-        val update = updates.firstOrNull { it.isAvailableOnline } ?: return
+    // Runs on every change of the stored updates, so a failed load waits for a retry instead.
+    private fun loadOfferedChangelog() {
         val state = _uiState.value
-        if (state.changelogUpdateId == update.downloadId &&
+        // A running check loads it at its end.
+        if (state.isCheckingForUpdates) return
+        if (state.offeredUpdateId != null && state.loadedChangelogBuild != state.changelogBuild) {
+            loadChangelog()
+        }
+    }
+
+    /**
+     * Loads the changelog of [UiState.changelogBuild]. With [refresh], first checks that the
+     * server still has that build, as the changelog of a newer one replaces it.
+     */
+    fun loadChangelog(refresh: Boolean = true) {
+        val state = _uiState.value
+        val build = state.changelogBuild ?: return
+        if (state.loadedChangelogBuild == build &&
             (changelogJob?.isActive == true || state.changelogState is ChangelogState.Loaded)
         ) {
             return
@@ -135,17 +175,26 @@ class UpdatesViewModel(
             _uiState.update {
                 it.copy(
                     changelogState = ChangelogState.Loading,
-                    changelogUpdateId = update.downloadId,
+                    loadedChangelogBuild = build,
                 )
             }
             val changelogState = try {
-                ChangelogState.Loaded(changelogRepository.fetchChangelog(update))
+                if (refresh) {
+                    repository.fetchUpdates() ?: throw IOException("No network")
+                    // The new timestamp reaches the state on its own and starts over.
+                    if (appStateRepository.publishedBuildTimestampFlow.first() != build) {
+                        return@launch
+                    }
+                }
+                changelogRepository.fetchChangelog(build)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to fetch changelog", e)
                 ChangelogState.Error
             }
+            // A cancelled request can still end with an exception of its own.
+            ensureActive()
             _uiState.update { it.copy(changelogState = changelogState) }
         }
     }
